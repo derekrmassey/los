@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <title>Line of sight widget | Sample | ArcGIS Maps SDK for JavaScript</title>
+
+    <link rel="stylesheet" href="https://js.arcgis.com/5.0/esri/themes/light/main.css" />
+    <!-- Load the ArcGIS Maps SDK for JavaScript from CDN -->
+    <script type="module" src="https://js.arcgis.com/5.0/"></script>
+
+    <script type="module">
+      const [WebScene, SceneView, LineOfSight, Expand, Point, Graphic, reactiveUtils] =
+        await $arcgis.import([
+          "@arcgis/core/WebScene.js",
+          "@arcgis/core/views/SceneView.js",
+          "@arcgis/core/widgets/LineOfSight.js",
+          "@arcgis/core/widgets/Expand.js",
+          "@arcgis/core/geometry/Point.js",
+          "@arcgis/core/Graphic.js",
+          "@arcgis/core/core/reactiveUtils.js",
+        ]);
+
+      /************************************************************
+       * Load a web scene and set it to the map property in a SceneView.
+       ************************************************************/
+      const scene = new WebScene({
+        portalItem: {
+          id: "82127fea11d6439abba3318cb93252f7",
+        },
+      });
+
+      const view = new SceneView({
+        map: scene,
+        container: "viewDiv",
+      });
+
+      /**************************************
+       * Initialize the LineOfSight widget
+       **************************************/
+
+      const lineOfSight = new LineOfSight({
+        view: view,
+        container: "losWidget",
+      });
+
+      /**************************************
+       * Add symbols to mark the intersections
+       * for the line of sight
+       **************************************/
+
+      const viewModel = lineOfSight.viewModel;
+      let hasShownLineOfSightAlert = false;
+      const lineOfSightServiceUrl = "http://localhost:3000/api/line-of-sight";
+
+      async function getLineOfSightStatusFromService(observer, target) {
+        const response = await fetch(lineOfSightServiceUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            observer: {
+              latitude: observer.latitude,
+              longitude: observer.longitude,
+              z: observer.z,
+            },
+            target: {
+              latitude: target.latitude,
+              longitude: target.longitude,
+              z: target.z,
+            },
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error(`Line-of-sight service returned ${response.status}.`);
+        }
+
+        return response.json();
+      }
+
+      // watch when observer location changes
+      reactiveUtils.watch(
+        () => viewModel.observer,
+        () => {
+          setIntersectionMarkers();
+        },
+      );
+
+      // watch when a new target is added or removed
+      viewModel.targets.on("change", (event) => {
+        event.added.forEach((target) => {
+          setIntersectionMarkers();
+          // for each target watch when the intersection changes
+          reactiveUtils.watch(
+            () => ({
+              intersectedLocation: target.intersectedLocation,
+              viewUpdating: view.updating,
+            }),
+            ({ intersectedLocation, viewUpdating }) => {
+              if (viewUpdating) {
+                return;
+              }
+
+              setIntersectionMarkers();
+
+              if (!hasShownLineOfSightAlert) {
+                const isIntersected = Boolean(intersectedLocation);
+                hasShownLineOfSightAlert = true;
+
+                getLineOfSightStatusFromService(viewModel.observer, target.location)
+                  .then((result) => {
+                    alert(result.clear ? "Line of sight is clear." : "Line of sight is blocked.");
+                  })
+                  .catch(() => {
+                    alert(
+                      isIntersected
+                        ? "Service unavailable. Local estimate: line of sight is blocked."
+                        : "Service unavailable. Local estimate: line of sight is clear.",
+                    );
+                  });
+              }
+            },
+            { initial: true },
+          );
+        });
+        event.removed.forEach(() => {
+          // remove intersection markers for removed targets (remove with right click on target)
+          setIntersectionMarkers();
+        });
+      });
+
+      // an inverted cone marks the intersection that occludes the view
+      const intersectionSymbol = {
+        type: "point-3d",
+        symbolLayers: [
+          {
+            type: "object",
+            resource: { primitive: "inverted-cone" },
+            material: { color: [255, 100, 100] },
+            height: 10,
+            depth: 10,
+            width: 10,
+            anchor: "relative",
+            anchorPosition: { x: 0, y: 0, z: -0.7 },
+          },
+        ],
+      };
+
+      function setIntersectionMarkers() {
+        view.graphics.removeAll();
+        viewModel.targets.forEach((target) => {
+          if (target.intersectedLocation) {
+            const graphic = new Graphic({
+              symbol: intersectionSymbol,
+              geometry: target.intersectedLocation,
+            });
+            view.graphics.add(graphic);
+          }
+        });
+      }
+
+      /**************************************
+       * Create an analysis by setting
+       * the initial observer and four targets
+       **************************************/
+
+      viewModel.observer = new Point({
+        latitude: 42.3521,
+        longitude: -71.0564,
+        z: 139,
+      });
+
+      viewModel.targets = [
+        createTarget(42.3492, -71.0529),
+      ];
+
+      function createTarget(lat, lon, z) {
+        return {
+          location: new Point({
+            latitude: lat,
+            longitude: lon,
+            z: z || 0,
+          }),
+        };
+      }
+
+      // add an Expand widget to make the menu responsive
+      const expand = new Expand({
+        expandTooltip: "Expand line of sight widget",
+        view: view,
+        content: document.getElementById("menu"),
+        expanded: true,
+      });
+
+      view.ui.add(expand, "top-right");
+
+      view.when(() => {
+        // allow user to turn the layer with new planned buildings on/off
+        // and see how the line of sight analysis changes
+        const plannedBuildingsLayer = view.map.layers
+          .filter((layer) => {
+            return layer.title === "Boston major projects - MajorProjectsBuildings";
+          })
+          .getItemAt(0);
+
+        document.getElementById("layerVisibility").addEventListener("change", (event) => {
+          plannedBuildingsLayer.visible = event.target.checked;
+        });
+      });
+    </script>
+
+    <style>
+      html,
+      body,
+      #viewDiv {
+        height: 100%;
+        margin: 0;
+      }
+      #menu {
+        padding: 1em;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="viewDiv">
+      <div id="menu" class="esri-widget">
+        <h3>Line of sight analysis</h3>
+        <input type="checkbox" id="layerVisibility" checked />
+        <label for="layerVisibility"> Show development layer </label>
+        <div id="losWidget"></div>
+      </div>
+    </div>
+  </body>
+</html>
